@@ -1,0 +1,48 @@
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_PASSWORD: guard }
+        ports: ["55432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "21", cache: maven }
+      - name: Build and unit tests
+        run: mvn -B verify
+        env:
+          DB_URL: jdbc:postgresql://127.0.0.1:55432/postgres
+          DB_USER: postgres
+          DB_PASSWORD: guard
+  fault-injection:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Docker Compose fault-injection runs
+        run: |
+          for pair in DOUBLE_DISCOUNT:INV_TOTAL_MISMATCH PAYMENT_MISMATCH:INV_PAYMENT_MISMATCH \
+                      DUPLICATE_ORDER:INV_DUPLICATE_ORDER PARTIAL_FAILURE:INV_MISSING_PAYMENT NONE:OK; do
+            bash scripts/local.sh "${pair%:*}"
+            grep -q "\"reason\":\"${pair#*:}\"" reports/verdict.json || { echo "wrong verdict for $pair"; exit 1; }
+          done
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs --tail 100
+  infra:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Lambda jar and CDK synth
+        run: |
+          docker build --target jar --output build .
+          cd infra && npm ci && npx tsc --noEmit && npx cdk synth -c allowedCidr=203.0.113.7/32 > /dev/null

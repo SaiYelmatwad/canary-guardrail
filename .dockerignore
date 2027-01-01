@@ -1,0 +1,4 @@
+infra
+reports
+**/target
+.git
